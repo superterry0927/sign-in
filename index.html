@@ -1,0 +1,541 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>NFC 智慧簽到系統 (雲端版)</title>
+  
+  <!-- 引入 Tailwind CSS 進行排版 -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  
+  <!-- 引入 Babel 讓瀏覽器能直接看懂 React (JSX) 語法 -->
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+  <!-- 引入 Import Map 解決 react/jsx-runtime 與模組路徑解析問題 -->
+  <script type="importmap">
+    {
+      "imports": {
+        "react": "https://esm.sh/react@18",
+        "react-dom/client": "https://esm.sh/react-dom@18/client",
+        "react/jsx-runtime": "https://esm.sh/react@18/jsx-runtime",
+        "lucide-react": "https://esm.sh/lucide-react@0.344.0?external=react"
+      }
+    }
+  </script>
+</head>
+<body class="bg-gray-50 text-gray-800 font-sans selection:bg-blue-200">
+  
+  <!-- React 應用程式的掛載點 -->
+  <div id="root"></div>
+
+  <!-- 系統核心程式碼 -->
+  <script type="text/babel" data-type="module">
+    // 1. 透過 Import Map 直接引入 React 與圖示庫
+    import React, { useState, useEffect, useRef } from 'react';
+    import { createRoot } from 'react-dom/client';
+    import { Settings, Users, Clock, History, LogOut, CheckCircle, XCircle, KeyRound, Save, Trash2, Download } from 'lucide-react';
+    
+    // 2. 從 Firebase 官方 CDN 引入服務
+    import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js';
+    import { getAuth, signInAnonymously, onAuthStateChanged, signInWithCustomToken } from 'https://www.gstatic.com/firebasejs/10.8.0/firebase-auth.js';
+    import { getFirestore, collection, onSnapshot, doc, setDoc, deleteDoc, writeBatch } from 'https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js';
+
+    // ==========================================
+    // 🌟 Firebase 設定 (自動相容預覽環境與 GitHub) 🌟
+    // ==========================================
+    const getFirebaseConfig = () => {
+      // 若在預覽環境，自動套用系統提供的設定
+      if (typeof __firebase_config !== 'undefined') return JSON.parse(__firebase_config);
+      
+      // 若部署至 GitHub，請填入您自己的真實設定
+      return {
+         apiKey: "AIzaSyC9FiGLFgZO17XDnBEWaYeZdAGRj47iPbs",
+  authDomain: "sign-in-dee50.firebaseapp.com",
+  projectId: "sign-in-dee50",
+  storageBucket: "sign-in-dee50.firebasestorage.app",
+  messagingSenderId: "34921368825",
+  appId: "1:34921368825:web:4059b6d56d8a1c2eae6628",
+  measurementId: "G-KE9JPB2VM2"
+      };
+    };
+
+    const app = initializeApp(getFirebaseConfig());
+    const auth = getAuth(app);
+    const db = getFirestore(app);
+
+    // 動態路徑處理 (確保在預覽環境與正式 GitHub 環境都能讀寫正確的資料庫節點)
+    const isPreview = typeof __firebase_config !== 'undefined';
+    const appId = typeof __app_id !== 'undefined' ? __app_id : 'nfc-system';
+    const getColPath = (colName) => isPreview ? `artifacts/${appId}/public/data/${colName}` : colName;
+
+    // ==========================================
+    // 系統主元件 App
+    // ==========================================
+    function App() {
+      const [user, setUser] = useState(null);
+      const [currentView, setCurrentView] = useState('checkin');
+      const [loginInput, setLoginInput] = useState('');
+      
+      const [adminPassword, setAdminPassword] = useState('admin888');
+      const [students, setStudents] = useState([]);
+      const [events, setEvents] = useState([]);
+      const [logs, setLogs] = useState([]);
+
+      const [feedback, setFeedback] = useState(null); 
+      const [currentTime, setCurrentTime] = useState(new Date());
+
+      // 初始化 Firebase 驗證
+      useEffect(() => {
+        const initAuth = async () => {
+          try { 
+            // 支援預覽環境的安全 Token 登入
+            if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+              await signInWithCustomToken(auth, __initial_auth_token);
+            } else {
+              await signInAnonymously(auth); 
+            }
+          } catch (error) { 
+            console.error("登入失敗:", error); 
+            if (error.code === 'auth/network-request-failed' || error.code === 'auth/invalid-api-key') {
+              alert("無法連線至資料庫！如果您在本地或 GitHub 執行，請確定您已填寫了正確的 Firebase Config 設定。");
+            }
+          }
+        };
+        initAuth();
+        const unsubscribe = onAuthStateChanged(auth, (currentUser) => setUser(currentUser));
+        return () => unsubscribe();
+      }, []);
+
+      // 訂閱 Firestore 資料
+      useEffect(() => {
+        if (!user) return;
+
+        const unsubSettings = onSnapshot(collection(db, getColPath('settings')), (snapshot) => {
+          snapshot.forEach((doc) => { if (doc.id === 'security') setAdminPassword(doc.data().password); });
+        }, (err) => console.error(err));
+
+        const unsubStudents = onSnapshot(collection(db, getColPath('students')), (snapshot) => {
+          const stuData = [];
+          snapshot.forEach((doc) => stuData.push({ id: doc.id, ...doc.data() }));
+          setStudents(stuData);
+        }, (err) => console.error(err));
+
+        const unsubEvents = onSnapshot(collection(db, getColPath('events')), (snapshot) => {
+          const evData = [];
+          snapshot.forEach((doc) => evData.push({ id: doc.id, ...doc.data() }));
+          if(evData.length === 0) {
+            setEvents([
+              { id: 'event_1', name: '午休服務', startTime: '12:00', endTime: '13:00', message: '感謝幫忙！' },
+              { id: 'event_2', name: '週三課前', startTime: '12:30', endTime: '13:30', message: '準時到達！' },
+              { id: 'event_3', name: '出任務', startTime: '15:00', endTime: '16:00', message: '任務順利！' }
+            ]);
+          } else {
+            setEvents(evData.sort((a,b) => a.id.localeCompare(b.id)));
+          }
+        }, (err) => console.error(err));
+
+        const unsubLogs = onSnapshot(collection(db, getColPath('logs')), (snapshot) => {
+          const logData = [];
+          snapshot.forEach((doc) => logData.push({ id: doc.id, ...doc.data() }));
+          logData.sort((a, b) => b.isoDate.localeCompare(a.isoDate));
+          setLogs(logData);
+        }, (err) => console.error(err));
+
+        return () => { unsubSettings(); unsubStudents(); unsubEvents(); unsubLogs(); };
+      }, [user]);
+
+      // 時鐘更新
+      useEffect(() => {
+        const timer = setInterval(() => setCurrentTime(new Date()), 1000);
+        return () => clearInterval(timer);
+      }, []);
+
+      // 音效產生器
+      const playAudio = (type) => {
+        try {
+          const AudioContext = window.AudioContext || window.webkitAudioContext;
+          if (!AudioContext) return;
+          const ctx = new AudioContext();
+          const osc = ctx.createOscillator();
+          const gainNode = ctx.createGain();
+          osc.connect(gainNode);
+          gainNode.connect(ctx.destination);
+
+          if (type === 'success') {
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(800, ctx.currentTime);
+            osc.frequency.exponentialRampToValueAtTime(1200, ctx.currentTime + 0.1);
+            gainNode.gain.setValueAtTime(0.1, ctx.currentTime);
+            gainNode.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.2);
+            osc.start(); osc.stop(ctx.currentTime + 0.2);
+          } else {
+            osc.type = 'sawtooth';
+            osc.frequency.setValueAtTime(200, ctx.currentTime);
+            gainNode.gain.setValueAtTime(0.1, ctx.currentTime);
+            gainNode.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.3);
+            osc.start(); osc.stop(ctx.currentTime + 0.3);
+          }
+        } catch (e) { console.log("音效未支援"); }
+      };
+
+      // 處理刷卡邏輯
+      const handleSwipe = async (uid) => {
+        if (!user) return;
+        const student = students.find(s => s.uid.toUpperCase() === uid.toUpperCase());
+        
+        if (!student) {
+          playAudio('error');
+          showFeedback('error', '未註冊的卡片', `卡號 ${uid} 尚未登記，請找老師設定。`);
+          return;
+        }
+
+        const nowHours = currentTime.getHours();
+        const nowMinutes = currentTime.getMinutes();
+        const nowTimeStr = `${nowHours.toString().padStart(2, '0')}:${nowMinutes.toString().padStart(2, '0')}`;
+        
+        let currentEvent = null;
+        for (const ev of events) {
+          if (nowTimeStr >= ev.startTime && nowTimeStr <= ev.endTime) {
+            currentEvent = ev; break;
+          }
+        }
+
+        const eventName = currentEvent ? currentEvent.name : '一般簽到';
+        const message = currentEvent ? currentEvent.message : '簽到成功！';
+
+        const isoDate = new Date().toISOString();
+        const timestamp = new Date().toLocaleString('zh-TW');
+        const newLogRef = doc(collection(db, getColPath('logs')));
+        
+        try {
+          await setDoc(newLogRef, { timestamp, isoDate, uid: uid.toUpperCase(), name: student.name, event: eventName });
+          playAudio('success');
+          showFeedback('success', `${student.name} ${eventName}`, message);
+        } catch (error) {
+          console.error("寫入失敗", error);
+          showFeedback('error', '系統錯誤', '無法連接到雲端資料庫');
+        }
+      };
+
+      const showFeedback = (type, title, message) => {
+        setFeedback({ type, title, message });
+        setTimeout(() => setFeedback(null), 3500); 
+      };
+
+      // 讀卡機全域監聽器
+      useEffect(() => {
+        if (currentView !== 'checkin') return;
+        let buffer = '';
+        let lastKeyTime = Date.now();
+
+        const handleKeyDown = (e) => {
+          if (['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) return;
+          const now = Date.now();
+          if (now - lastKeyTime > 100) buffer = '';
+          lastKeyTime = now;
+
+          if (e.key === 'Enter') {
+            if (buffer.length > 0) { handleSwipe(buffer); buffer = ''; }
+          } else { buffer += e.key; }
+        };
+
+        window.addEventListener('keydown', handleKeyDown);
+        return () => window.removeEventListener('keydown', handleKeyDown);
+      }, [currentView, students, events, currentTime, user]);
+
+      return (
+        <div className="min-h-screen flex flex-col">
+          <nav className="bg-white shadow-sm px-6 py-4 flex justify-between items-center z-10">
+            <div className="flex items-center gap-2">
+              <div className="bg-blue-600 p-2 rounded-lg text-white"><CheckCircle size={24} /></div>
+              <h1 className="text-xl font-bold text-gray-800 tracking-wide">NFC 智慧簽到系統 (單頁雲端版)</h1>
+              {!user && <span className="text-xs bg-red-100 text-red-600 px-2 py-1 rounded">連線中...</span>}
+            </div>
+            <div className="flex items-center gap-4">
+              <div className="text-gray-500 font-mono font-medium text-lg bg-gray-100 px-3 py-1 rounded-md">
+                {currentTime.toLocaleTimeString('zh-TW', { hour12: false })}
+              </div>
+              {currentView === 'checkin' ? (
+                <button onClick={() => setCurrentView('admin_login')} className="text-gray-500 hover:text-blue-600 p-2 rounded-full hover:bg-blue-50"><Settings size={24} /></button>
+              ) : currentView === 'admin_dashboard' ? (
+                <button onClick={() => setCurrentView('checkin')} className="flex items-center gap-2 text-red-500 hover:text-red-700 font-medium px-4 py-2 hover:bg-red-50 rounded-lg"><LogOut size={20} /> 登出後台</button>
+              ) : (
+                <button onClick={() => setCurrentView('checkin')} className="text-gray-500 hover:text-gray-700 font-medium px-4 py-2">返回前台</button>
+              )}
+            </div>
+          </nav>
+          <main className="flex-1 max-w-7xl w-full mx-auto p-6 relative">
+            {currentView === 'checkin' && <CheckInView feedback={feedback} handleSwipe={handleSwipe} />}
+            {currentView === 'admin_login' && <LoginView loginInput={loginInput} setLoginInput={setLoginInput} adminPassword={adminPassword} setCurrentView={setCurrentView} />}
+            {currentView === 'admin_dashboard' && <AdminDashboard students={students} events={events} logs={logs} adminPassword={adminPassword} user={user} />}
+          </main>
+        </div>
+      );
+    }
+
+    // ==========================================
+    // 子元件區塊
+    // ==========================================
+    function CheckInView({ feedback, handleSwipe }) {
+      const [manualInput, setManualInput] = useState('');
+      const onManualSubmit = (e) => { e.preventDefault(); if (manualInput.trim()) { handleSwipe(manualInput.trim()); setManualInput(''); } };
+
+      return (
+        <div className="h-[calc(100vh-120px)] flex flex-col items-center justify-center">
+          <div className={`transition-all duration-500 flex flex-col items-center ${feedback ? 'opacity-0 scale-95 absolute' : 'opacity-100 scale-100'}`}>
+            <div className="w-48 h-48 bg-blue-100 rounded-full flex items-center justify-center mb-8 animate-pulse border-4 border-blue-200">
+              <Settings size={80} className="text-blue-500 animate-[spin_10s_linear_infinite]" />
+            </div>
+            <h2 className="text-4xl font-bold text-gray-800 mb-4 tracking-widest">請感應卡片</h2>
+            <p className="text-xl text-gray-500 mb-12">請將學生證或 NFC 扣環靠近讀卡機</p>
+            <form onSubmit={onManualSubmit} className="bg-white p-4 rounded-xl shadow-sm border border-gray-100 flex gap-2">
+              <input type="text" placeholder="[測試用] 手動輸入卡號..." className="px-4 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 outline-none" value={manualInput} onChange={(e) => setManualInput(e.target.value)} />
+              <button type="submit" className="bg-gray-800 text-white px-4 py-2 rounded-lg hover:bg-gray-700">模擬刷卡</button>
+            </form>
+          </div>
+          {feedback && (
+            <div className={`absolute inset-0 flex items-center justify-center bg-white/90 backdrop-blur-sm z-50 rounded-3xl ${feedback.type === 'success' ? 'text-green-600' : 'text-red-500'}`}>
+              <div className="text-center animate-[bounce_0.5s_ease-out]">
+                {feedback.type === 'success' ? <CheckCircle size={140} className="mx-auto mb-6 text-green-500 drop-shadow-md" /> : <XCircle size={140} className="mx-auto mb-6 text-red-500 drop-shadow-md" />}
+                <h2 className={`text-6xl font-black mb-6 tracking-wide drop-shadow-sm ${feedback.type === 'success' ? 'text-green-700' : 'text-red-600'}`}>{feedback.title}</h2>
+                <p className="text-3xl font-bold text-gray-600">{feedback.message}</p>
+              </div>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    function LoginView({ loginInput, setLoginInput, adminPassword, setCurrentView }) {
+      const [error, setError] = useState('');
+      const handleLogin = (e) => {
+        e.preventDefault();
+        if (loginInput === adminPassword) { setCurrentView('admin_dashboard'); setLoginInput(''); setError(''); } 
+        else { setError('密碼錯誤，請重試。'); }
+      };
+      return (
+        <div className="h-[calc(100vh-120px)] flex items-center justify-center">
+          <div className="bg-white p-10 rounded-2xl shadow-xl border border-gray-100 w-full max-w-md">
+            <div className="flex justify-center mb-6"><div className="bg-blue-100 p-4 rounded-full text-blue-600"><KeyRound size={40} /></div></div>
+            <h2 className="text-2xl font-bold text-center mb-8 text-gray-800">系統後台登入</h2>
+            <form onSubmit={handleLogin} className="space-y-6">
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-2">管理者密碼</label>
+                <input type="password" autoFocus className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none text-lg" value={loginInput} onChange={(e) => setLoginInput(e.target.value)} placeholder={`預設密碼為 ${adminPassword}`} />
+                {error && <p className="text-red-500 text-sm mt-2">{error}</p>}
+              </div>
+              <div className="flex gap-4">
+                <button type="button" onClick={() => setCurrentView('checkin')} className="w-full bg-gray-100 text-gray-700 font-bold py-3 rounded-lg hover:bg-gray-200">取消返回</button>
+                <button type="submit" className="w-full bg-blue-600 text-white font-bold py-3 rounded-lg hover:bg-blue-700 shadow-md">登入管理</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      );
+    }
+
+    function AdminDashboard({ students, events, logs, adminPassword, user }) {
+      const [activeTab, setActiveTab] = useState('logs'); 
+      return (
+        <div className="bg-white rounded-2xl shadow-sm border border-gray-200 h-[calc(100vh-120px)] flex overflow-hidden">
+          <div className="w-64 bg-gray-50 border-r border-gray-200 p-4 flex flex-col gap-2">
+            <h3 className="text-xs font-bold text-gray-400 uppercase tracking-wider mb-4 px-2">管理選單</h3>
+            <button onClick={() => setActiveTab('logs')} className={`flex items-center gap-3 px-4 py-3 rounded-xl font-medium ${activeTab==='logs'?'bg-blue-600 text-white':'text-gray-600 hover:bg-gray-200'}`}><History size={20}/>簽到紀錄與匯出</button>
+            <button onClick={() => setActiveTab('students')} className={`flex items-center gap-3 px-4 py-3 rounded-xl font-medium ${activeTab==='students'?'bg-blue-600 text-white':'text-gray-600 hover:bg-gray-200'}`}><Users size={20}/>卡號與學生管理</button>
+            <button onClick={() => setActiveTab('events')} className={`flex items-center gap-3 px-4 py-3 rounded-xl font-medium ${activeTab==='events'?'bg-blue-600 text-white':'text-gray-600 hover:bg-gray-200'}`}><Clock size={20}/>打卡時段設定</button>
+            <button onClick={() => setActiveTab('settings')} className={`flex items-center gap-3 px-4 py-3 rounded-xl font-medium ${activeTab==='settings'?'bg-blue-600 text-white':'text-gray-600 hover:bg-gray-200'}`}><Settings size={20}/>系統與安全設定</button>
+          </div>
+          <div className="flex-1 p-8 overflow-y-auto">
+            {activeTab === 'logs' && <LogsViewer logs={logs} />}
+            {activeTab === 'students' && <StudentsManager user={user} students={students} />}
+            {activeTab === 'events' && <EventsManager user={user} events={events} />}
+            {activeTab === 'settings' && <SettingsManager user={user} adminPassword={adminPassword} />}
+          </div>
+        </div>
+      );
+    }
+
+    // --- 日誌模組 ---
+    function LogsViewer({ logs }) {
+      const [startDate, setStartDate] = useState('');
+      const [endDate, setEndDate] = useState('');
+      const filteredLogs = logs.filter(log => {
+        if (!startDate && !endDate) return true;
+        const logDate = log.isoDate.split('T')[0];
+        if (startDate && endDate) return logDate >= startDate && logDate <= endDate;
+        if (startDate) return logDate >= startDate;
+        if (endDate) return logDate <= endDate;
+        return true;
+      });
+      const handleExportTXT = () => {
+        if (filteredLogs.length === 0) { alert("目前沒有資料可以匯出！"); return; }
+        let content = `NFC 簽到系統紀錄匯出\r\n匯出時間: ${new Date().toLocaleString('zh-TW')}\r\n篩選區間: ${startDate||'不限'} ~ ${endDate||'不限'}\r\n----------------------------------------\r\n`;
+        filteredLogs.forEach(log => { content += `[${log.timestamp}] ${log.name} (${log.uid}) - ${log.event}\r\n`; });
+        const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a'); link.href = url; link.download = `簽到紀錄.txt`;
+        document.body.appendChild(link); link.click(); document.body.removeChild(link); URL.revokeObjectURL(url);
+      };
+      return (
+        <div>
+          <div className="flex justify-between items-end mb-6">
+            <h2 className="text-2xl font-bold flex items-center gap-2"><History className="text-blue-600"/> 雲端簽到紀錄</h2>
+            <button onClick={handleExportTXT} className="bg-green-600 text-white px-4 py-2 rounded-lg font-medium hover:bg-green-700 flex items-center gap-2"><Download size={18} /> 匯出成 TXT 檔</button>
+          </div>
+          <div className="bg-white p-4 rounded-xl border border-gray-200 mb-6 flex gap-4 items-end shadow-sm">
+            <div><label className="block text-sm font-medium text-gray-700 mb-1">開始日期</label><input type="date" value={startDate} onChange={e=>setStartDate(e.target.value)} className="px-3 py-2 border rounded-lg outline-none focus:ring-2 focus:ring-blue-500" /></div>
+            <div className="text-gray-400 pb-2">~</div>
+            <div><label className="block text-sm font-medium text-gray-700 mb-1">結束日期</label><input type="date" value={endDate} onChange={e=>setEndDate(e.target.value)} className="px-3 py-2 border rounded-lg outline-none focus:ring-2 focus:ring-blue-500" /></div>
+            <button onClick={()=>{setStartDate(''); setEndDate('');}} className="text-sm text-gray-500 hover:text-gray-800 underline pb-2 ml-2">清除</button>
+            <div className="flex-1 text-right text-sm text-gray-500 pb-2">共 {filteredLogs.length} 筆資料</div>
+          </div>
+          <div className="bg-gray-900 rounded-xl overflow-hidden shadow-inner max-h-[50vh] overflow-y-auto">
+            <table className="w-full text-left border-collapse text-gray-300">
+              <thead className="sticky top-0 bg-gray-800 z-10 shadow-md">
+                <tr className="text-gray-400 text-sm"><th className="p-4 font-semibold">打卡時間</th><th className="p-4 font-semibold">卡片 UID</th><th className="p-4 font-semibold text-white">學生姓名</th><th className="p-4 font-semibold">判定事件</th></tr>
+              </thead>
+              <tbody>
+                {filteredLogs.map(log => (
+                  <tr key={log.id} className="border-b border-gray-800 hover:bg-gray-800"><td className="p-4 text-sm font-mono">{log.timestamp}</td><td className="p-4 text-sm font-mono text-gray-500">{log.uid}</td><td className="p-4 font-bold text-green-400">{log.name}</td><td className="p-4"><span className="bg-gray-700 px-2 py-1 rounded text-xs">{log.event}</span></td></tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      );
+    }
+
+    // --- 學生管理模組 ---
+    function StudentsManager({ user, students }) {
+      const [newUid, setNewUid] = useState(''); const [newName, setNewName] = useState('');
+      const [isBulkMode, setIsBulkMode] = useState(false); const [bulkInput, setBulkInput] = useState('');
+      const [isProcessing, setIsProcessing] = useState(false);
+
+      const handleAdd = async (e) => {
+        e.preventDefault(); if (!user || !newUid || !newName) return;
+        if (students.find(s => s.uid === newUid.toUpperCase())) { alert("此卡號已存在！"); return; }
+        await setDoc(doc(collection(db, getColPath('students'))), { uid: newUid.toUpperCase(), name: newName });
+        setNewUid(''); setNewName('');
+      };
+
+      const handleBulkAdd = async () => {
+        if (!user || !bulkInput.trim()) return;
+        setIsProcessing(true);
+        const lines = bulkInput.split('\n'); let successCount = 0; let duplicateCount = 0; let errorCount = 0;
+        const batch = writeBatch(db); let currentBatchSize = 0;
+
+        for (const line of lines) {
+          const trimmedLine = line.trim(); if (!trimmedLine) continue;
+          const parts = trimmedLine.split(/[\s,，]+/);
+          if (parts.length < 2) { errorCount++; continue; }
+          const uid = parts[0].toUpperCase(); const name = parts.slice(1).join(' ');
+          if (students.find(s => s.uid === uid)) { duplicateCount++; continue; }
+          batch.set(doc(collection(db, getColPath('students'))), { uid, name });
+          successCount++; currentBatchSize++;
+        }
+        if (currentBatchSize > 0) {
+          try { await batch.commit(); setBulkInput(''); setIsBulkMode(false); alert(`匯入成功！\n新增：${successCount}筆\n忽略重複：${duplicateCount}筆\n格式錯誤：${errorCount}筆`); } 
+          catch (e) { alert("寫入失敗。"); }
+        } else { alert(`沒有可匯入的新資料。`); }
+        setIsProcessing(false);
+      };
+
+      const handleDelete = async (id) => { if(user && window.confirm('確定刪除？')) await deleteDoc(doc(db, getColPath('students'), id)); };
+
+      return (
+        <div>
+          <div className="flex justify-between items-center mb-6">
+            <h2 className="text-2xl font-bold flex items-center gap-2"><Users className="text-blue-600"/> 雲端卡號對應表</h2>
+            <button onClick={() => setIsBulkMode(!isBulkMode)} className="text-sm text-blue-600 bg-blue-50 px-3 py-1.5 rounded-lg">{isBulkMode ? "切換回單筆新增" : "+ 切換至批次匯入"}</button>
+          </div>
+          {isBulkMode ? (
+            <div className="bg-blue-50 p-6 rounded-xl border border-blue-100 mb-8 flex flex-col gap-4">
+              <label className="block text-sm font-bold text-blue-800">批次匯入 <span className="text-blue-600 font-normal ml-2">直接從 Excel 貼上</span></label>
+              <textarea value={bulkInput} onChange={(e) => setBulkInput(e.target.value)} className="w-full h-32 px-4 py-3 border rounded-lg outline-none font-mono text-sm resize-y" placeholder="範例: 04A1B2C3 王小明..." disabled={isProcessing} />
+              <button onClick={handleBulkAdd} disabled={isProcessing || !bulkInput.trim()} className="bg-blue-600 text-white px-8 py-2 rounded-lg font-medium self-end disabled:bg-blue-300"><Save size={18} className="inline mr-2"/> {isProcessing ? "處理中..." : "開始批次寫入"}</button>
+            </div>
+          ) : (
+            <form onSubmit={handleAdd} className="bg-gray-50 p-6 rounded-xl border border-gray-200 mb-8 flex gap-4 items-end">
+              <div className="flex-1"><label className="block text-sm mb-1">卡片 UID</label><input type="text" value={newUid} onChange={e=>setNewUid(e.target.value)} className="w-full px-4 py-2 border rounded-lg outline-none focus:ring-2 focus:ring-blue-500" /></div>
+              <div className="flex-1"><label className="block text-sm mb-1">學生姓名</label><input type="text" value={newName} onChange={e=>setNewName(e.target.value)} className="w-full px-4 py-2 border rounded-lg outline-none focus:ring-2 focus:ring-blue-500" /></div>
+              <button type="submit" className="bg-blue-600 text-white px-6 py-2 rounded-lg font-medium h-[42px]">新增</button>
+            </form>
+          )}
+          <table className="w-full text-left border-collapse bg-white border rounded-xl overflow-hidden shadow-sm">
+            <thead><tr className="bg-gray-100"><th className="p-4">卡片 UID</th><th className="p-4">學生姓名</th><th className="p-4 w-24 text-center">操作</th></tr></thead>
+            <tbody>
+              {students.map(s => <tr key={s.id} className="border-b"><td className="p-4 font-mono">{s.uid}</td><td className="p-4">{s.name}</td><td className="p-4 text-center"><button onClick={()=>handleDelete(s.id)} className="text-red-500 hover:bg-red-50 p-2 rounded"><Trash2 size={18} /></button></td></tr>)}
+            </tbody>
+          </table>
+        </div>
+      );
+    }
+
+    // --- 時段管理模組 ---
+    function EventsManager({ user, events }) {
+      const [localEvents, setLocalEvents] = useState(events);
+      const [isSaving, setIsSaving] = useState(false);
+      useEffect(() => { setLocalEvents(events); }, [events]);
+      const handleUpdate = (id, field, value) => { setLocalEvents(prev => prev.map(ev => ev.id === id ? { ...ev, [field]: value } : ev)); };
+      const handleSaveAll = async () => {
+        if(!user) return; setIsSaving(true);
+        try {
+          const batch = writeBatch(db);
+          localEvents.forEach(ev => { const data = { ...ev }; delete data.id; batch.set(doc(db, getColPath('events'), ev.id), data); });
+          await batch.commit(); alert("時段已儲存至雲端！");
+        } catch (e) { alert("儲存失敗。"); }
+        setIsSaving(false);
+      };
+      return (
+        <div>
+          <div className="flex justify-between items-center mb-6">
+            <h2 className="text-2xl font-bold flex items-center gap-2"><Clock className="text-blue-600"/> 雲端時段設定</h2>
+            <button onClick={handleSaveAll} disabled={isSaving} className="bg-blue-600 text-white px-6 py-2 rounded-lg font-medium disabled:bg-blue-300"><Save size={18} className="inline mr-2"/> {isSaving ? "儲存中..." : "儲存所有變更"}</button>
+          </div>
+          <div className="grid gap-4">
+            {localEvents.map((ev, index) => (
+              <div key={ev.id} className="bg-white p-6 rounded-xl border shadow-sm flex flex-col gap-4">
+                <div className="flex gap-4 items-center border-b pb-4"><div className="bg-blue-100 text-blue-700 px-3 py-1 rounded-md text-sm">時段 {index + 1}</div><input type="text" value={ev.name} onChange={e=>handleUpdate(ev.id, 'name', e.target.value)} className="font-bold text-lg outline-none" /></div>
+                <div className="flex gap-6 items-center">
+                  <div><label className="text-sm text-gray-500 mr-2">開始</label><input type="time" value={ev.startTime} onChange={e=>handleUpdate(ev.id, 'startTime', e.target.value)} className="border rounded p-1" /></div>
+                  <span className="text-gray-400">~</span>
+                  <div><label className="text-sm text-gray-500 mr-2">結束</label><input type="time" value={ev.endTime} onChange={e=>handleUpdate(ev.id, 'endTime', e.target.value)} className="border rounded p-1" /></div>
+                </div>
+                <div><label className="block text-sm text-gray-500 mb-1">彈出訊息</label><input type="text" value={ev.message} onChange={e=>handleUpdate(ev.id, 'message', e.target.value)} className="w-full border rounded-lg p-2 bg-gray-50 outline-none" /></div>
+              </div>
+            ))}
+          </div>
+        </div>
+      );
+    }
+
+    // --- 安全設定模組 ---
+    function SettingsManager({ user, adminPassword }) {
+      const [pwd, setPwd] = useState(adminPassword);
+      useEffect(() => { setPwd(adminPassword); }, [adminPassword]);
+      const handleSave = async () => {
+        if(!user) return; if(pwd.length < 4) { alert("密碼太短"); return; }
+        await setDoc(doc(db, getColPath('settings'), 'security'), { password: pwd }); alert("密碼修改成功！");
+      };
+      return (
+        <div className="max-w-lg">
+          <h2 className="text-2xl font-bold mb-6 flex items-center gap-2"><Settings className="text-blue-600"/> 系統設定</h2>
+          <div className="bg-white p-6 rounded-xl border shadow-sm mb-6">
+            <h3 className="font-bold text-lg mb-4 text-gray-800">修改後台密碼</h3>
+            <input type="text" value={pwd} onChange={e=>setPwd(e.target.value)} className="w-full border rounded-lg p-2 mb-4 outline-none font-mono" />
+            <button onClick={handleSave} className="bg-gray-800 text-white px-6 py-2 rounded-lg">同步更新</button>
+          </div>
+          <div className="bg-green-50 p-6 rounded-xl border border-green-200">
+            <h3 className="font-bold text-lg mb-2 text-green-800">✅ 已使用單一檔案模式啟動</h3>
+            <p className="text-green-700 text-sm">目前的架構可直接放置於任何支援靜態網頁的伺服器 (包含 GitHub Pages) 運行，無須 Node.js 編譯。</p>
+          </div>
+        </div>
+      );
+    }
+
+    // 掛載 React
+    const root = createRoot(document.getElementById('root'));
+    root.render(<App />);
+  </script>
+</body>
+</html>
