@@ -83,6 +83,7 @@
 
       const [feedback, setFeedback] = useState(null); 
       const [currentTime, setCurrentTime] = useState(new Date());
+      const lastSwipeTimes = useRef({}); // 新增：用於記錄每張卡片的最後刷卡時間
 
       // 初始化 Firebase 驗證
       useEffect(() => {
@@ -181,6 +182,16 @@
       // 處理刷卡邏輯
       const handleSwipe = async (uid) => {
         if (!user) return;
+
+        // 新增 5秒防呆機制：檢查同一張卡片是否在 5 秒內重複刷卡
+        const now = Date.now();
+        const lastSwipe = lastSwipeTimes.current[uid];
+        if (lastSwipe && (now - lastSwipe < 5000)) {
+          playAudio('error');
+          showFeedback('error', '請勿連續刷卡', '為避免重複紀錄，5 秒內請勿重複感應同一張卡片。');
+          return;
+        }
+
         const student = students.find(s => s.uid.toUpperCase() === uid.toUpperCase());
         
         if (!student) {
@@ -202,6 +213,9 @@
 
         const eventName = currentEvent ? currentEvent.name : '一般簽到';
         const message = currentEvent ? currentEvent.message : '簽到成功！';
+
+        // 刷卡成功後，更新該卡片的最後刷卡時間紀錄
+        lastSwipeTimes.current[uid] = now;
 
         const isoDate = new Date().toISOString();
         const timestamp = new Date().toLocaleString('zh-TW');
@@ -265,7 +279,7 @@
             </div>
           </nav>
           <main className="flex-1 max-w-7xl w-full mx-auto p-6 relative">
-            {currentView === 'checkin' && <CheckInView feedback={feedback} handleSwipe={handleSwipe} />}
+            {currentView === 'checkin' && <CheckInView feedback={feedback} handleSwipe={handleSwipe} logs={logs} />}
             {currentView === 'admin_login' && <LoginView loginInput={loginInput} setLoginInput={setLoginInput} adminPassword={adminPassword} setCurrentView={setCurrentView} />}
             {currentView === 'admin_dashboard' && <AdminDashboard students={students} events={events} logs={logs} adminPassword={adminPassword} user={user} />}
           </main>
@@ -276,23 +290,58 @@
     // ==========================================
     // 子元件區塊
     // ==========================================
-    function CheckInView({ feedback, handleSwipe }) {
+    function CheckInView({ feedback, handleSwipe, logs }) {
       const [manualInput, setManualInput] = useState('');
       const onManualSubmit = (e) => { e.preventDefault(); if (manualInput.trim()) { handleSwipe(manualInput.trim()); setManualInput(''); } };
 
+      // 提取最新的 10 筆紀錄
+      const recentLogs = logs.slice(0, 10);
+
       return (
-        <div className="h-[calc(100vh-120px)] flex flex-col items-center justify-center">
+        <div className="min-h-[calc(100vh-120px)] flex flex-col items-center justify-start pt-10 pb-8">
           <div className={`transition-all duration-500 flex flex-col items-center ${feedback ? 'opacity-0 scale-95 absolute' : 'opacity-100 scale-100'}`}>
-            <div className="w-48 h-48 bg-blue-100 rounded-full flex items-center justify-center mb-8 animate-pulse border-4 border-blue-200">
-              <Settings size={80} className="text-blue-500 animate-[spin_10s_linear_infinite]" />
+            <div className="w-40 h-40 bg-blue-100 rounded-full flex items-center justify-center mb-6 animate-pulse border-4 border-blue-200">
+              <Settings size={70} className="text-blue-500 animate-[spin_10s_linear_infinite]" />
             </div>
-            <h2 className="text-4xl font-bold text-gray-800 mb-4 tracking-widest">請感應卡片</h2>
-            <p className="text-xl text-gray-500 mb-12">請將學生證或 NFC 扣環靠近讀卡機</p>
-            <form onSubmit={onManualSubmit} className="bg-white p-4 rounded-xl shadow-sm border border-gray-100 flex gap-2">
+            <h2 className="text-4xl font-bold text-gray-800 mb-3 tracking-widest">請感應卡片</h2>
+            <p className="text-xl text-gray-500 mb-8">請將學生證或 NFC 扣環靠近讀卡機</p>
+            <form onSubmit={onManualSubmit} className="bg-white p-3 rounded-xl shadow-sm border border-gray-100 flex gap-2">
               <input type="text" placeholder="[測試用] 手動輸入卡號..." className="px-4 py-2 border rounded-lg focus:ring-2 focus:ring-blue-500 outline-none" value={manualInput} onChange={(e) => setManualInput(e.target.value)} />
               <button type="submit" className="bg-gray-800 text-white px-4 py-2 rounded-lg hover:bg-gray-700">模擬刷卡</button>
             </form>
           </div>
+
+          {/* 新增：即時顯示前 10 筆刷卡紀錄 */}
+          <div className={`mt-12 w-full max-w-3xl transition-all duration-500 ${feedback ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}>
+            <div className="bg-white rounded-2xl shadow-sm border border-gray-200 overflow-hidden">
+              <div className="bg-gray-50 px-6 py-4 border-b border-gray-200 flex justify-between items-center">
+                <h3 className="font-bold text-gray-700 flex items-center gap-2"><History size={18} className="text-blue-500"/> 最新刷卡紀錄</h3>
+                <span className="text-xs text-gray-400 font-medium bg-gray-200 px-2 py-1 rounded-full">僅顯示最近 10 筆</span>
+              </div>
+              <table className="w-full text-left">
+                <thead>
+                  <tr className="text-gray-500 text-sm border-b border-gray-100">
+                    <th className="px-6 py-3 font-medium">打卡時間</th>
+                    <th className="px-6 py-3 font-medium">學生姓名</th>
+                    <th className="px-6 py-3 font-medium text-right">判定事件</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {recentLogs.map((log, idx) => (
+                    <tr key={log.id || idx} className="border-b border-gray-50 hover:bg-gray-50 transition-colors">
+                      <td className="px-6 py-3 text-sm text-gray-500 font-mono">{log.timestamp}</td>
+                      <td className="px-6 py-3 font-bold text-gray-800">{log.name}</td>
+                      <td className="px-6 py-3 text-right"><span className="bg-blue-100 text-blue-700 px-2 py-1 rounded text-xs font-medium">{log.event}</span></td>
+                    </tr>
+                  ))}
+                  {recentLogs.length === 0 && (
+                    <tr><td colSpan="3" className="px-6 py-8 text-center text-gray-400">目前尚無今日刷卡紀錄</td></tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
           {feedback && (
             <div className={`absolute inset-0 flex items-center justify-center bg-white/90 backdrop-blur-sm z-50 rounded-3xl ${feedback.type === 'success' ? 'text-green-600' : 'text-red-500'}`}>
               <div className="text-center animate-[bounce_0.5s_ease-out]">
